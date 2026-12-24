@@ -57,7 +57,7 @@ jobs:
           pnpm tauri build \
             --target universal-apple-darwin \
             --bundles dmg \
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            --config src-tauri/selfbuild.conf.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -101,11 +101,7 @@ jobs:
 
       - name: Build NSIS installer
         working-directory: apps/readest-app
-        run: |
-          pnpm tauri build `
-            --target x86_64-pc-windows-msvc `
-            --bundles nsis `
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/selfbuild.conf.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
