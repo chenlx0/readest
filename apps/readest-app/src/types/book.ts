@@ -1,7 +1,7 @@
 import type { TTSPacks } from '@/utils/ttsPacks';
-import type { InkStroke } from '@/services/handwriting/model';
+import type { InkMeta, InkStroke } from '@/services/handwriting/model';
 import { BookMetadata } from '@/libs/document';
-import { TTSHighlightOptions } from '@/services/tts/types';
+import { TTSHighlightOptions, type TTSRoles } from '@/services/tts/types';
 import { TTSHighlightGranularity } from '@/services/tts/types';
 import { TTSMediaMetadataMode } from '@/services/tts/types';
 import { TTSPlayerStyle } from '@/services/tts/types';
@@ -244,6 +244,8 @@ export interface BookNote {
    * services/handwriting.
    */
   ink?: InkStroke[];
+  /** What an `ink` note keeps to merge with other devices' strokes. */
+  inkMeta?: InkMeta;
   /**
    * Where a CrossPoint reader anchors this highlight, the way `xpointer0` is
    * KOReader's. Set on a clipping a reader synced, or by a Readest app for a
@@ -507,6 +509,8 @@ export interface TTSConfig {
   ttsPauseAfterSentence: boolean;
   // Progressive reveal: mask unread text ahead of the active highlight.
   ttsHideTextAhead: boolean;
+  // This book's characters, read in voices of their own.
+  ttsRoles?: TTSRoles;
 }
 
 export interface TranslatorConfig {
@@ -813,6 +817,12 @@ export interface BookConfig {
    * Device-local like panX.
    */
   zoomBox?: { width: number; height: number };
+  /**
+   * When the reader turned to the page at `location`, for telling which device
+   * read last; see getPositionTime. Tied to its page, so a position that comes
+   * from elsewhere without it can't take over an old time. Device-local.
+   */
+  positionTime?: { location: string; at: number };
 
   lastSyncedAtConfig?: number;
   lastSyncedAtNotes?: number;

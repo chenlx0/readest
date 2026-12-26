@@ -109,11 +109,13 @@ import {
   setImageViewerGesture,
 } from '../utils/iframeEventHandlers';
 import { getCurrentRendererLayout, useDuoPose } from '@/hooks/useDuoPose';
+import { getMinColumnRatio } from '@/utils/config';
 import { applyRendererLayout } from '@/utils/duo';
 import { getLockedPanX } from '../utils/lockedPan';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { isTauriAppPlatform } from '@/services/environment';
 import { TransformContext } from '@/services/transformers/types';
+import { applyVerticalQuotationMarks } from '@/services/transformers/punctuation';
 import { readerTransformers, transformContent } from '@/services/transformService';
 import { createPageCache } from '@/services/pageCache';
 import { createResourceCache } from '@/services/resourceCache';
@@ -155,7 +157,6 @@ import ImageContextMenu from './ImageContextMenu';
 import TableViewer from './TableViewer';
 import ExternalLinkConfirm from './ExternalLinkConfirm';
 import { getTTSMiniPlayerClearance } from '../utils/ttsMiniPlayerPosition';
-import { getDrawingDockClearance } from '../utils/drawingDock';
 
 declare global {
   interface Window {
@@ -396,7 +397,8 @@ const FoliateViewer: React.FC<{
     pendingRelocateRef.current = null;
     if (!event) return;
     const detail = event.detail;
-    const pageInfo = pageInfoAt(detail.location, viewRef.current?.renderer.atEnd || false);
+    const atEnd = viewRef.current?.renderer.atEnd || false;
+    const pageInfo = pageInfoAt(detail.location, atEnd);
     setProgress(
       bookKey,
       detail.cfi,
@@ -407,6 +409,7 @@ const FoliateViewer: React.FC<{
       detail.time,
       detail.range,
       detail.fraction,
+      atEnd,
     );
     // Only the primary view keeps its pan, as only it keeps its location.
     const panX = getViewState(bookKey)?.isPrimary
@@ -690,12 +693,21 @@ const FoliateViewer: React.FC<{
         .find((content) => content.index === renderer?.primaryIndex)?.doc;
       const speaksForBook = !primaryDoc || primaryDoc === detail.doc;
       if (speaksForBook && (viewSettings.vertical !== newVertical || viewSettings.rtl !== newRtl)) {
+        const turned = viewSettings.vertical !== newVertical;
         viewSettings.vertical = newVertical;
         viewSettings.rtl = newRtl;
         setViewSettings(bookKey, { ...viewSettings });
+        // The renderer styled this section for the other direction (#9436).
+        if (turned) renderer?.setStyles?.(getStyles(viewSettings, undefined, getLoadedFonts()));
       }
 
       if (!bookData?.isFixedLayout) {
+        if (newVertical && viewSettings.replaceQuotationMarks) {
+          applyVerticalQuotationMarks(detail.doc, {
+            primaryLanguage: bookData.book?.primaryLanguage,
+            userLocale: getLocale(),
+          });
+        }
         const view = viewRef.current;
         if (view) applyViewportUnits(detail.doc, view.clientWidth, view.clientHeight, newVertical);
         mountAdditionalFonts(detail.doc, isCJKLang(bookData.book?.primaryLanguage));
@@ -1340,6 +1352,7 @@ const FoliateViewer: React.FC<{
           view.renderer.panX = config.panX;
         }
       } else {
+        view.renderer.setAttribute('min-column-ratio', `${getMinColumnRatio()}`);
         view.renderer.setAttribute('max-column-count', `${maxColumnCount}`);
         view.renderer.setAttribute('max-inline-size', `${maxInlineSize}px`);
         view.renderer.setAttribute('max-block-size', `${maxBlockSize}px`);
@@ -1452,9 +1465,6 @@ const FoliateViewer: React.FC<{
       : showLeftFooter
         ? Math.max(0, 16 - baseLeftInset)
         : 0;
-    // The drawing dock stays up for the whole drawing session, so the text
-    // makes room for it instead of running underneath.
-    const drawingDock = viewState?.drawingEnabled ? getDrawingDockClearance(gridInsets) : null;
     // Vertical mode cannot scroll lines vertically out from under top/bottom
     // safe-area insets (Dynamic Island/notch, home indicator/rounded corners).
     // Preserve gridInsets.top and gridInsets.bottom while dividing out
@@ -1469,14 +1479,12 @@ const FoliateViewer: React.FC<{
     // of it (a quarter in two-column mode) on the outer edge, which left text
     // under the side status strip (#6307). Elsewhere they stay in the margins.
     const rightMargin = baseRightInset + moreRightInset;
-    const bottomMargin = Math.max(
+    const bottomMargin =
       (viewSettings.vertical
         ? gridInsets.bottom / 1.5 + viewInsets.bottom
         : showBottomFooter
           ? insets.bottom
-          : viewInsets.bottom) + moreBottomInset,
-      drawingDock?.bottom ?? 0,
-    );
+          : viewInsets.bottom) + moreBottomInset;
     const leftMargin = baseLeftInset + moreLeftInset;
     viewRef.current?.renderer.setAttribute('margin-top', `${topMargin}px`);
     viewRef.current?.renderer.setAttribute('margin-right', `${rightMargin}px`);
@@ -1484,8 +1492,8 @@ const FoliateViewer: React.FC<{
     viewRef.current?.renderer.setAttribute('margin-left', `${leftMargin}px`);
     // These attributes re-render every loaded view, so a change invalidates
     // the measured screen counts. Margin changes can come from state outside
-    // viewSettings (the TTS mini player's and drawing dock's bottom clearance
-    // live in viewState), so neither the settings fingerprint nor the
+    // viewSettings (the TTS mini player's bottom clearance lives in
+    // viewState), so neither the settings fingerprint nor the
     // ResizeObserver sees them - margins don't resize the observed element.
     // Keyed on the applied signature so re-applying the same values (this
     // runs on many triggers) keeps the current snapshot intact.
@@ -1505,10 +1513,9 @@ const FoliateViewer: React.FC<{
       // floor, so a negative top margin keeps the scroll viewport glued to the
       // lifted header band instead of running under it (#5303).
       const scrollTop = headerVisible ? topMargin : 0;
-      const scrollBottom = Math.max(
-        footerVisible ? Math.max(footerBarHeight, miniPlayerClearance) : miniPlayerClearance,
-        drawingDock?.bottom ?? 0,
-      );
+      const scrollBottom = footerVisible
+        ? Math.max(footerBarHeight, miniPlayerClearance)
+        : miniPlayerClearance;
       setScrollMargins({ top: bookData?.isFixedLayout ? 0 : scrollTop, bottom: scrollBottom });
     } else {
       setScrollMargins({ top: 0, bottom: 0 });
@@ -1825,7 +1832,6 @@ const FoliateViewer: React.FC<{
     viewSettings?.scrolled,
     viewSettings?.noContinuousScroll,
     viewState?.ttsEnabled,
-    viewState?.drawingEnabled,
     // Switching Player Style changes whether a band is reserved at all.
     viewSettings?.ttsPlayerStyle,
     // footerReservesBand inputs: the band must collapse/return live when the

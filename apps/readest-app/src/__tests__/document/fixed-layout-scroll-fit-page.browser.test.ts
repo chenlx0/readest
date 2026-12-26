@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cdp } from 'vitest/browser';
 
 import 'foliate-js/fixed-layout.js';
@@ -27,6 +27,7 @@ type Renderer = HTMLElement & {
 let renderer: Renderer;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   renderer.destroy();
   renderer.remove();
 });
@@ -52,12 +53,14 @@ const mount = async (attributes: Record<string, string> = {}) => {
   await pause(400);
 };
 
-/** Waits until the strip has stood still for longer than it takes to settle. */
+/**
+ * Waits until the strip has stood still for longer than it takes to settle, by
+ * looks: a browser that stalls lets time pass without moving the strip.
+ */
 const settle = async () => {
   let last = -1;
-  let still = performance.now();
-  while (performance.now() - still < 350) {
-    if (renderer.scrollTop !== last) still = performance.now();
+  for (let still = 0; still < 12; still++) {
+    if (renderer.scrollTop !== last) still = 0;
     last = renderer.scrollTop;
     await pause(30);
   }
@@ -85,17 +88,19 @@ const wheel = (deltaY: number) => {
   return event;
 };
 
+/** Where a point of the test's own frame is in the browser window. */
+const pointInWindow = (x: number, y: number) => {
+  for (let w: Window = window; w !== w.parent; w = w.parent) {
+    const rect = w.frameElement!.getBoundingClientRect();
+    const scale = rect.width / (w.frameElement as HTMLElement).offsetWidth || 1;
+    [x, y] = [rect.left + x * scale, rect.top + y * scale];
+  }
+  return { x, y };
+};
+
 /** Swipes up by `distance` px, or down by a negative one, lifting while moving. */
 const swipe = async (distance: number) => {
-  const point = (at: number) => {
-    let [x, y] = [WIDTH / 2, HEIGHT / 2 + distance / 2 - at];
-    for (let w: Window = window; w !== w.parent; w = w.parent) {
-      const rect = w.frameElement!.getBoundingClientRect();
-      const scale = rect.width / (w.frameElement as HTMLElement).offsetWidth || 1;
-      [x, y] = [rect.left + x * scale, rect.top + y * scale];
-    }
-    return { x, y };
-  };
+  const point = (at: number) => pointInWindow(WIDTH / 2, HEIGHT / 2 + distance / 2 - at);
   // Timed, so that a flick is one on a busy machine too.
   let timestamp = Date.now() / 1000;
   const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: number) =>
@@ -159,16 +164,44 @@ describe('Fit Page in vertical scrolling', () => {
 
   it('turns one page for a wheel gesture, however long its momentum', async () => {
     await mount();
+    // Timed, so that it is one gesture on a busy machine too.
+    const start = performance.now();
+    const clock = vi.spyOn(performance, 'now');
     for (let i = 0; i < 12; i++) {
+      clock.mockReturnValue(start + i * 30);
       expect(wheel(80).defaultPrevented).toBe(true);
       await pause(30);
     }
+    clock.mockRestore();
     await settle();
     expect(shown()).toEqual(wholePage(1));
 
     wheel(-80);
     await settle();
     expect(shown()).toEqual(wholePage(0));
+  });
+
+  // Real wheel input: the browser holds events back while the page is busy, and
+  // merges them. 250 ms is a PDF page that takes a moment to draw.
+  it.each([250, 600])('turns one page for a wheel gesture while busy for %i ms', async (busy) => {
+    await mount();
+    renderer.addEventListener(
+      'scroll',
+      () => {
+        for (const end = performance.now() + busy; performance.now() < end; );
+      },
+      { once: true },
+    );
+    const at = pointInWindow(WIDTH / 2, HEIGHT / 2);
+    const sent = [];
+    for (let i = 0; i < 40; i++) {
+      const event = { type: 'mouseWheel', ...at, deltaX: 0, deltaY: 60 - i } as const;
+      sent.push(cdp().send('Input.dispatchMouseEvent', event));
+      await pause(16);
+    }
+    await Promise.all(sent);
+    await settle();
+    expect(shown()).toEqual(wholePage(1));
   });
 
   it('does not trap a page zoomed taller than the view', async () => {
@@ -192,6 +225,7 @@ describe('Fit Page in vertical scrolling', () => {
   });
 
   // 10% too tall, the finger lifts past the end of the page.
+  // Eight swipes take over 8 s. Timed out, they would go on into the next test.
   it.each([
     110, 200,
   ])('swipes through a page at %i percent zoom before the next one', async (zoom) => {
@@ -213,7 +247,7 @@ describe('Fit Page in vertical scrolling', () => {
       [0, end],
       [0, 0],
     ]);
-  });
+  }, 30000);
 
   // Chrome 124 rests a swipe up to 3 px off its stop.
   it('swipes on from a zoomed page that rests just off its end', async () => {
